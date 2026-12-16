@@ -36,6 +36,7 @@ module micro_rom(
     localparam [5:0] OP_JAL    = 6'h35;
     localparam [5:0] OP_JR     = 6'h36;
     localparam [5:0] OP_HRT    = 6'h38;   // HIGH_RES_TICK
+    localparam [5:0] OP_CHK_LINE = 6'h39;
     localparam [5:0] OP_FETCH  = 6'h3F;
 
     // ---------- сигналы слова микрокоманды (положение битов: ISA.md) ----------
@@ -60,6 +61,7 @@ module micro_rom(
     localparam [21:0] ALU_SHL     = 22'd6 << 10;
     localparam [21:0] ALU_SHR     = 22'd7 << 10;
     localparam [21:0] ALU_SAR     = 22'd8 << 10;
+    localparam [21:0] ALU_CHK_LINE = 22'd9 << 10;
     localparam [21:0] B_IMM       = 22'd1 << 9;    // alu_b_sel = 1
     localparam [21:0] REG_WE      = 22'd1 << 8;
     localparam [21:0] RS2_RD      = 22'd1 << 7;    // rs2_sel = 1
@@ -133,8 +135,9 @@ module micro_rom(
             {OP_JAL,   4'd0}: ctrl = WB_PC | REG_WE | JUMP_REL | COND_ALWAYS;
             {OP_JR,    4'd0}: ctrl = PC_WE | PC_REG | COND_ALWAYS | LAST;
 
-            // HIGH_RES_TICK
+            // специальные команды
             {OP_HRT,   4'd0}: ctrl = WB_CAPT | REG_WE | FLAGS_NOCAP | FLAGS_WE | LAST;
+            {OP_CHK_LINE, 4'd0}: ctrl = ALU_CHK_LINE | ALU_WRITE;
 
             default: ctrl = HALT | LAST;
         endcase

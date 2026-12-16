@@ -15,6 +15,7 @@ module alu(
     localparam OP_SHL   = 4'b0110;
     localparam OP_SHR   = 4'b0111;
     localparam OP_SAR   = 4'b1000;
+    localparam OP_CHK_LINE = 4'b1001;
 
     reg         c, v;
     reg [32:0]  wide;
@@ -53,6 +54,14 @@ module alu(
             OP_SHL: r = a << b[4:0];
             OP_SHR: r = a >> b[4:0];
             OP_SAR: r = $unsigned($signed(a) >>> b[4:0]);
+            OP_CHK_LINE: begin
+                // Младший байт — нижняя строка. Удаляем только первую полную.
+                if      (a[7:0]   == 8'hFF) r = {8'd0, a[31:8]};
+                else if (a[15:8]  == 8'hFF) r = {8'd0, a[31:16], a[7:0]};
+                else if (a[23:16] == 8'hFF) r = {8'd0, a[31:24], a[15:0]};
+                else if (a[31:24] == 8'hFF) r = {8'd0, a[23:0]};
+                else                        r = a;
+            end
             default: r = 32'd0;
         endcase
     end

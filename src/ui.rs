@@ -1,10 +1,10 @@
-//! Окно отладки на GPUI: слева датчики и выводы, справа память, сверху управление тактами.
+//! Окна отладки и дисплея на GPUI. Оба окна передают стрелки одной модели SoC.
 
 use gpui::{
-    App, Application, Bounds, Context, MouseButton, SharedString, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, div, prelude::*, px, rgb, size, uniform_list,
+    App, Application, Bounds, Context, Entity, FocusHandle, MouseButton, SharedString, TitlebarOptions, Window,
+    WindowBounds, WindowOptions, canvas, div, fill, point, prelude::*, px, rgb, size, uniform_list,
 };
-use crate::sim::{Inputs, RAM_WORDS, Sim, Snapshot, Speed};
+use crate::sim::{FRAME_HEIGHT, FRAME_WIDTH, Inputs, RAM_WORDS, Sim, Snapshot, Speed};
 use std::time::Duration;
 
 // Светлая тема
@@ -36,33 +36,56 @@ pub const SPEEDS: [(&str, Speed); 4] = [
 /// Номер скорости в `SPEEDS`, выбранной при открытии окна.
 pub const DEFAULT_SPEED: usize = 1;
 
-/// Открывает окно и работает, пока оно не закрыто.
+/// Открывает оба окна и работает до закрытия последнего из них.
 pub fn run(sim: Sim) {
     Application::new().run(move |cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1000.0), px(660.0)), cx);
         cx.on_window_closed(|cx| {
             if cx.windows().is_empty() {
                 cx.quit();
             }
         })
         .detach();
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("SoC: отладка".into()),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-            |_, cx| cx.new(|cx| DebugWindow::new(sim, cx)),
-        )
-        .expect("не удалось открыть окно");
+        open_windows(sim, cx);
         cx.activate(true);
     });
 }
 
+/// Отладчик и дисплей используют один поток симуляции.
+pub fn open_windows(sim: Sim, cx: &mut App) {
+    let screen = Bounds::maximized(None, cx);
+    let side = (screen.size.width - px(900.0)).clamp(px(256.0), px(384.0));
+    let width = (screen.size.width - side - px(48.0)).clamp(px(780.0), px(1000.0));
+    let gap = px(16.0);
+    let pair = Bounds::centered(None, size(width + gap + side, px(660.0)), cx);
+    let origin = point(pair.left().max(screen.left()), pair.top().max(screen.top()));
+    let bounds = Bounds::new(origin, size(width, pair.size.height));
+    let x = (bounds.right() + gap).min(screen.right() - side);
+    let display = Bounds::new(point(x, bounds.top()), size(side, side));
+
+    let debug = cx.open_window(window_options("SoC: отладка", bounds), |window, cx| {
+        cx.new(|cx| DebugWindow::new(sim, window, cx))
+    })
+    .expect("не удалось открыть окно отладки");
+    let view = debug.entity(cx).unwrap();
+    cx.open_window(window_options("SoC: дисплей", display), |window, cx| {
+        cx.new(|cx| DisplayWindow::new(view, window, cx))
+    })
+    .expect("не удалось открыть дисплей");
+}
+
+fn window_options(title: &'static str, bounds: Bounds<gpui::Pixels>) -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some(title.into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
 pub struct DebugWindow {
+    focus: FocusHandle,
     sim: Sim,
     snapshot: Snapshot,
     inputs: Inputs,
@@ -70,7 +93,7 @@ pub struct DebugWindow {
 }
 
 impl DebugWindow {
-    pub fn new(sim: Sim, cx: &mut Context<Self>) -> Self {
+    pub fn new(sim: Sim, window: &mut Window, cx: &mut Context<Self>) -> Self {
         sim.set_speed(SPEEDS[DEFAULT_SPEED].1);
         // окно перерисовывается, когда поток симуляции опубликовал новый снимок
         cx.spawn(async move |this, cx| {
@@ -83,6 +106,7 @@ impl DebugWindow {
         })
         .detach();
         DebugWindow {
+            focus: Self::keyboard_focus(window, cx),
             snapshot: sim.snapshot(),
             sim,
             inputs: Inputs::default(),
@@ -118,6 +142,33 @@ impl DebugWindow {
         cx.notify();
     }
 
+    fn keyboard_focus(window: &mut Window, cx: &mut Context<Self>) -> FocusHandle {
+        let focus = cx.focus_handle();
+        window.focus(&focus);
+        // Если клавишу отпустили в другом приложении, события KeyUp не будет.
+        cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() && this.inputs.keys != 0 {
+                this.change_inputs(|i| i.keys = 0, cx);
+            }
+        })
+        .detach();
+        focus
+    }
+
+    fn arrow(&mut self, key: &str, pressed: bool, cx: &mut Context<Self>) {
+        let bit = match key {
+            "left" => 0,
+            "right" => 1,
+            "up" => 2,
+            "down" => 3,
+            _ => return,
+        };
+        let held = self.inputs.keys & (1 << bit) != 0;
+        if held != pressed {
+            self.change_inputs(|i| set_bit(&mut i.keys, bit, pressed), cx);
+        }
+    }
+
     fn toggle_run(&mut self, cx: &mut Context<Self>) {
         if self.snapshot.running {
             self.sim.pause();
@@ -134,9 +185,21 @@ impl DebugWindow {
     }
 }
 
+fn with_keyboard(focus: &FocusHandle, debug: Entity<DebugWindow>) -> gpui::Div {
+    let press = debug.clone();
+    div()
+        .track_focus(focus)
+        .on_key_down(move |event, _, cx| {
+            press.update(cx, |this, cx| this.arrow(&event.keystroke.key, true, cx));
+        })
+        .on_key_up(move |event, _, cx| {
+            debug.update(cx, |this, cx| this.arrow(&event.keystroke.key, false, cx));
+        })
+}
+
 impl Render for DebugWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+        with_keyboard(&self.focus, cx.entity())
             .size_full()
             .flex()
             .flex_col()
@@ -433,6 +496,64 @@ fn push_button(
         button = button.cursor_pointer().on_click(on_click);
     }
     button
+}
+
+// ---------- дисплей ----------
+
+pub struct DisplayWindow {
+    debug: Entity<DebugWindow>,
+    focus: FocusHandle,
+}
+
+impl DisplayWindow {
+    pub fn new(debug: Entity<DebugWindow>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = debug.update(cx, |_, cx| DebugWindow::keyboard_focus(window, cx));
+        cx.observe(&debug, |_, _, cx| cx.notify()).detach();
+        DisplayWindow { debug, focus }
+    }
+}
+
+impl Render for DisplayWindow {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        with_keyboard(&self.focus, self.debug.clone())
+            .debug_selector(|| "display".to_string())
+            .size_full()
+            .bg(rgb(0))
+            .child(display(&self.debug.read(cx).snapshot.frame))
+    }
+}
+
+/// Цвет из видеопамяти в формате 0xRRGGBB.
+pub fn rgb332(pixel: u8) -> u32 {
+    let value = u32::from(pixel);
+    let r = (value >> 5) * 255 / 7;
+    let g = ((value >> 2) & 7) * 255 / 7;
+    let b = (value & 3) * 255 / 3;
+    (r << 16) | (g << 8) | b
+}
+
+fn display(frame: &[u8]) -> impl IntoElement {
+    let frame = frame.to_vec();
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let scale = (bounds.size.width / FRAME_WIDTH as f32)
+                .min(bounds.size.height / FRAME_HEIGHT as f32);
+            let size_px = size(scale * FRAME_WIDTH as f32, scale * FRAME_HEIGHT as f32);
+            let top_left = Bounds::centered_at(bounds.center(), size_px).origin;
+            for (y, row) in frame.chunks_exact(FRAME_WIDTH).enumerate() {
+                // Соседние пиксели одного цвета рисуем одним прямоугольником.
+                let mut x = 0;
+                for run in row.chunk_by(|a, b| a == b) {
+                    let origin = top_left + point(scale * x as f32, scale * y as f32);
+                    let rect = Bounds::new(origin, size(scale * run.len() as f32, scale));
+                    window.paint_quad(fill(rect, rgb(rgb332(run[0]))));
+                    x += run.len();
+                }
+            }
+        },
+    )
+    .size_full()
 }
 
 // ---------- память ----------

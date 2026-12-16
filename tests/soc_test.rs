@@ -134,6 +134,7 @@ macro_rules! start_soc {
             m.remote = 0;
             m.limit = 0;
             m.ir_sensor = 0;
+            m.keys = 0;
             m.frame_addr = 0;
             m.ram_view_addr = 0;
             m.eval(); // здесь ROM читает файл программы

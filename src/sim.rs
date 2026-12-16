@@ -43,6 +43,10 @@ const SOC_FILES: [&str; 19] = [
 
 /// Размер RAM в словах.
 pub const RAM_WORDS: usize = 1024;
+/// Размеры кадра в пикселях. В слове видеопамяти четыре цвета RGB332.
+pub const FRAME_WIDTH: usize = 128;
+pub const FRAME_HEIGHT: usize = 128;
+const FRAME_WORDS: usize = FRAME_WIDTH * FRAME_HEIGHT / 4;
 
 /// Не чаще, чем раз в это время, обновляется снимок во время непрерывного запуска.
 const PUBLISH_PERIOD: Duration = Duration::from_millis(33);
@@ -60,6 +64,8 @@ pub struct Inputs {
     pub limit: u8,
     /// ИК-датчик препятствия
     pub ir_sensor: bool,
+    /// стрелки: биты 0–3 — влево, вправо, вверх, вниз
+    pub keys: u8,
 }
 
 /// Скорость непрерывного запуска.
@@ -87,6 +93,8 @@ pub struct Snapshot {
     pub gate_close: bool,
     /// Все слова RAM.
     pub ram: Vec<u32>,
+    /// Пиксели дисплея слева направо, начиная с верхней строки.
+    pub frame: Vec<u8>,
 }
 
 impl Snapshot {
@@ -100,6 +108,7 @@ impl Snapshot {
             gate_open: false,
             gate_close: false,
             ram: vec![0; RAM_WORDS],
+            frame: vec![0; FRAME_WIDTH * FRAME_HEIGHT],
         }
     }
 }
@@ -229,6 +238,7 @@ fn worker(commands: Receiver<Command>, shared: Arc<Mutex<Snapshot>>, ready: Send
     m.remote = 0;
     m.limit = 0;
     m.ir_sensor = 0;
+    m.keys = 0;
     m.frame_addr = 0;
     m.ram_view_addr = 0;
     m.eval(); // здесь ROM и RAM читают файлы
@@ -236,7 +246,6 @@ fn worker(commands: Receiver<Command>, shared: Arc<Mutex<Snapshot>>, ready: Send
     tick!(m);
     m.reset = 0;
     m.eval();
-    let _ = ready.send(Ok(()));
 
     let mut ticks = 0u64;
     let mut running = false;
@@ -247,7 +256,7 @@ fn worker(commands: Receiver<Command>, shared: Arc<Mutex<Snapshot>>, ready: Send
     let mut version = 0u64;
     let mut last_publish: Instant;
 
-    // Копирует состояние в общий снимок. Чтение RAM комбинационное и состояние не меняет.
+    // Оба порта чтения комбинационные: пока копируем память, такты не идут.
     macro_rules! publish {
         () => {{
             let mut ram = Vec::with_capacity(RAM_WORDS);
@@ -255,6 +264,12 @@ fn worker(commands: Receiver<Command>, shared: Arc<Mutex<Snapshot>>, ready: Send
                 m.ram_view_addr = addr;
                 m.eval();
                 ram.push(m.ram_view_data);
+            }
+            let mut frame = Vec::with_capacity(FRAME_WORDS * 4);
+            for addr in 0..FRAME_WORDS as u16 {
+                m.frame_addr = addr;
+                m.eval();
+                frame.extend_from_slice(&m.frame_data.to_le_bytes());
             }
             version += 1;
             *lock(&shared) = Snapshot {
@@ -266,12 +281,14 @@ fn worker(commands: Receiver<Command>, shared: Arc<Mutex<Snapshot>>, ready: Send
                 gate_open: m.gate_open != 0,
                 gate_close: m.gate_close != 0,
                 ram,
+                frame,
             };
             last_publish = Instant::now();
         }};
     }
 
     publish!();
+    let _ = ready.send(Ok(()));
     'main: loop {
         let wait = match (running && !halted, speed) {
             (true, Speed::Max) => Duration::ZERO,
@@ -319,6 +336,7 @@ fn worker(commands: Receiver<Command>, shared: Arc<Mutex<Snapshot>>, ready: Send
                     m.remote = inputs.remote & 0b11;
                     m.limit = inputs.limit & 0b11;
                     m.ir_sensor = u8::from(inputs.ir_sensor);
+                    m.keys = inputs.keys & 0b1111;
                     m.eval();
                 }
                 Command::Stop => break 'main,

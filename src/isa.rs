@@ -38,6 +38,7 @@ pub mod opcode {
     pub const JR: u32 = 0x36;
 
     pub const HIGH_RES_TICK: u32 = 0x38;
+    pub const CHK_LINE: u32 = 0x39;
 }
 
 /// Вид одного операнда.
@@ -153,6 +154,7 @@ pub static INSTRUCTIONS: &[Spec] = &[
     real("JAL", opcode::JAL, Shape::RdImm),
     real("JR", opcode::JR, Shape::Rs1),
     real("HIGH_RES_TICK", opcode::HIGH_RES_TICK, Shape::Rd),
+    real("CHK_LINE", opcode::CHK_LINE, Shape::RdRs1),
     // псевдокоманды
     Spec { name: "NOP", op: Op::Nop, shape: Shape::None },
     Spec { name: "MOV", op: Op::Mov, shape: Shape::RdRs1 },

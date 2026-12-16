@@ -11,6 +11,7 @@ module soc_top #(
     input  [1:0]  remote,              // кнопки пульта: бит 0 — открыть, бит 1 — закрыть
     input  [1:0]  limit,               // концевые выключатели: бит 0 — открыто, бит 1 — закрыто
     input         ir_sensor,           // ИК-датчик препятствия
+    input  [3:0]  keys,                // биты 0–3: влево, вправо, вверх, вниз
     output [7:0]  led,                 // светодиоды
     output        gate_open,           // привод ворот: открыть
     output        gate_close,          // привод ворот: закрыть
@@ -172,7 +173,7 @@ module soc_top #(
     // ---------- устройства MMIO ----------
     // шина устройств: addr = mmio_addr, we = mmio_we, wd = rd2, чтение объединяется по ИЛИ
     wire [31:0] timer_rd, capture_rd, remote_rd, limit_rd, ir_sensor_rd, led_rd, gate_rd, display_rd;
-    wire [31:0] ram_view_rd;
+    wire [31:0] keys_rd, ram_view_rd;
     wire [31:0] time_us;
 
     dev_timer #(.BASE(10'h000)) u_timer (
@@ -201,6 +202,11 @@ module soc_top #(
         .rd(ir_sensor_rd), .btn(ir_sensor)
     );
 
+    dev_button #(.BASE(10'h023), .WIDTH(4)) u_keys (
+        .clk(clk), .reset(reset), .addr(mmio_addr), .we(mmio_we), .wd(rd2),
+        .rd(keys_rd), .btn(keys)
+    );
+
     dev_led #(.BASE(10'h030), .WIDTH(8)) u_led (
         .clk(clk), .reset(reset), .addr(mmio_addr), .we(mmio_we), .wd(rd2),
         .rd(led_rd), .led(led)
@@ -226,5 +232,5 @@ module soc_top #(
     );
 
     assign mmio_rd = timer_rd | capture_rd | remote_rd | limit_rd | ir_sensor_rd
-                   | led_rd | gate_rd | display_rd | ram_view_rd;
+                   | keys_rd | led_rd | gate_rd | display_rd | ram_view_rd;
 endmodule

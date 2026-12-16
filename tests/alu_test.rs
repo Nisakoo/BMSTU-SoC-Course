@@ -14,6 +14,7 @@ const NOT: u8 = 0b0101;
 const SHL: u8 = 0b0110;
 const SHR: u8 = 0b0111;
 const SAR: u8 = 0b1000;
+const CHK_LINE: u8 = 0b1001;
 
 // Флаги nzcv = {N, Z, C, V}
 const NONE: u8 = 0b0000;
@@ -171,7 +172,7 @@ const SAR_CASES: &[Case] = &[
 
 // Неиспользуемые коды: r = 0, значит Z = 1
 const UNUSED_CASES: &[Case] = &[
-    case("op 1001", 0b1001, 0x1234_5678, 0x8765_4321, 0, Z),
+    case("op 1010", 0b1010, 0x1234_5678, 0x8765_4321, 0, Z),
     case("op 1111", 0b1111, 0x1234_5678, 0x8765_4321, 0, Z),
 ];
 
@@ -247,4 +248,19 @@ fn alu_sar() -> Result<(), VerilatorError> {
 #[snafu::report]
 fn alu_unused_op() -> Result<(), VerilatorError> {
     run(UNUSED_CASES)
+}
+
+#[test]
+#[snafu::report]
+fn alu_chk_line() -> Result<(), VerilatorError> {
+    run(&[
+        case("no lines", CHK_LINE, 0x80FE_7FFE, MAX, 0x80FE_7FFE, N),
+        case("bottom", CHK_LINE, 0x1234_56FF, 0, 0x0012_3456, NONE),
+        case("second", CHK_LINE, 0x1234_FF56, 0, 0x0012_3456, NONE),
+        case("third", CHK_LINE, 0x12FF_3456, 0, 0x0012_3456, NONE),
+        case("top", CHK_LINE, 0xFF12_3456, 0, 0x0012_3456, NONE),
+        case("lowest first", CHK_LINE, 0x12FF_34FF, MAX, 0x0012_FF34, NONE),
+        case("all full", CHK_LINE, MAX, 0, 0x00FF_FFFF, NONE),
+        case("last line", CHK_LINE, 0xFF00, 0, 0, Z),
+    ])
 }

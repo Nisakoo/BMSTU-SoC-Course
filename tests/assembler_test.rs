@@ -80,6 +80,7 @@ fn every_instruction_is_encoded_by_its_format() {
         ("JAL R15, 7", im(JAL, 15, 0, 7)),
         ("JR R15", rf(JR, 0, 15, 0)),
         ("HIGH_RES_TICK R7", rf(HIGH_RES_TICK, 7, 0, 0)),
+        ("CHK_LINE R3, R7", rf(CHK_LINE, 3, 7, 0)),
     ];
     for (text, expected) in cases {
         assert_eq!(one(text), expected, "{text}: {:#010x} ≠ {expected:#010x}", one(text));

@@ -68,6 +68,7 @@ macro_rules! start_soc {
             m.remote = 0;
             m.limit = 0;
             m.ir_sensor = 0;
+            m.keys = 0;
             m.frame_addr = 0;
             m.ram_view_addr = 0;
             m.eval(); // здесь ROM и RAM читают файлы
@@ -185,6 +186,35 @@ fn subroutine_shifts_and_branches_give_the_expected_results() -> Result<(), Veri
 
 #[test]
 #[snafu::report]
+fn chk_line_writes_the_result_and_updates_flags() -> Result<(), VerilatorError> {
+    let image = soc::assemble("
+        .data
+        rows:   .word 0x12FF34FF
+        .text
+        LOAD     R1, rows(R0)
+        CHK_LINE R2, R1
+        STORE    R2, 1(R0)
+        CHK_LINE R2, R2
+        STORE    R2, 2(R0)
+        CHK_LINE R3, R2
+        STORE    R3, 3(R0)
+        LI       R4, 255
+        CHK_LINE R0, R4
+        BNE      done
+        STORE    R1, 4(R0)
+    done:
+        HALT").unwrap();
+    start_soc!(runtime, m, image.rom.to_hex(), image.ram.to_hex());
+    run_until_halt!(m, 100);
+    assert_eq!(ram_word!(m, 1), 0x0012_FF34);
+    assert_eq!(ram_word!(m, 2), 0x0000_1234);
+    assert_eq!(ram_word!(m, 3), 0x0000_1234);
+    assert_eq!(ram_word!(m, 4), 0x12FF_34FF);
+    Ok(())
+}
+
+#[test]
+#[snafu::report]
 fn mmio_names_from_equ_drive_the_leds() -> Result<(), VerilatorError> {
     let image = soc::assemble(
         ".equ LED, -976
@@ -198,5 +228,181 @@ fn mmio_names_from_equ_drive_the_leds() -> Result<(), VerilatorError> {
     start_soc!(runtime, m, image.rom.to_hex(), image.ram.to_hex());
     run_until_halt!(m, 1000);
     assert_eq!(m.led, 0xA5);
+    Ok(())
+}
+
+// ---------- игра ----------
+
+const BLOCKS: &str = include_str!("../asm/blocks.asm");
+
+// Адреса переменных после .org 20 в blocks.asm
+const X: u16 = 20;
+const Y: u16 = 21;
+const FORM: u16 = 22;
+const GAME_OVER: u16 = 27;
+
+macro_rules! play {
+    ($m:ident, $keys:expr, $ticks:expr) => {{
+        $m.keys = $keys;
+        for _ in 0..$ticks {
+            tick!($m);
+            assert_eq!($m.halt, 0, "игра остановилась");
+        }
+    }};
+}
+
+macro_rules! press {
+    ($m:ident, $key:expr) => {{
+        play!($m, $key, 4000);
+        play!($m, 0, 2000);
+    }};
+}
+
+// Цвет в центре клетки. Координаты отсчитываются от нижнего левого угла поля.
+macro_rules! cell {
+    ($m:ident, $x:expr, $y:expr) => {{
+        $m.frame_addr = (123 - 8 * $y) * 32 + 8 + 2 * $x;
+        $m.eval();
+        ($m.frame_data >> 24) as u8
+    }};
+}
+
+#[test]
+#[snafu::report]
+fn blocks_move_rotate_and_fall_on_the_timer() -> Result<(), VerilatorError> {
+    let image = soc::assemble(BLOCKS).unwrap();
+    start_soc!(runtime, m, image.rom.to_hex(), image.ram.to_hex());
+    play!(m, 0, 25_000);
+    assert_eq!(ram_word!(m, FORM), 3); // первая фигура — угол
+    assert_eq!(ram_word!(m, Y), 14);
+    assert_eq!(ram_word!(m, 8), 0x0818_0000); // верхнее слово маски фигуры
+    assert_eq!(cell!(m, 3, 15), 0xF5);
+    assert_eq!(cell!(m, 4, 15), 0x25);
+
+    play!(m, 4, 20_000);
+    assert_eq!(ram_word!(m, FORM), 4, "удержание не повторяет поворот");
+    assert_eq!(cell!(m, 4, 15), 0xF5);
+    assert_eq!(cell!(m, 4, 14), 0x25);
+    assert_eq!(ram_word!(m, Y), 14);
+    play!(m, 0, 30_000);
+    assert_eq!(ram_word!(m, Y), 13, "падение на одну клетку за 50 000 тактов");
+    play!(m, 1, 55_000);
+    assert_eq!(ram_word!(m, X), 0, "повтор влево до стенки");
+    play!(m, 2, 100_000);
+    assert_eq!(ram_word!(m, X), 6, "повтор вправо до стенки");
+    assert_eq!(ram_word!(m, 0), 0, "падающая фигура ещё не часть поля");
+    Ok(())
+}
+
+#[test]
+#[snafu::report]
+fn blocks_complete_a_line_with_the_fourth_piece() -> Result<(), VerilatorError> {
+    let image = soc::assemble(BLOCKS).unwrap();
+    start_soc!(runtime, m, image.rom.to_hex(), image.ram.to_hex());
+    play!(m, 0, 25_000);
+
+    // Заполняем низ поля слева направо углом, палкой, квадратом и вертикальной палкой.
+    // Держим вниз до появления следующей фигуры.
+    for (form, key, steps, bottom) in [(3, 1, 3, 0x03), (1, 1, 1, 0x1F), (0, 2, 2, 0x7F), (2, 2, 4, 0xE1)] {
+        if form == 2 {
+            press!(m, 4);
+        }
+        assert_eq!(ram_word!(m, FORM), form);
+        for _ in 0..steps {
+            press!(m, key);
+        }
+        for _ in 0..2000 {
+            play!(m, 8, 100);
+            if ram_word!(m, FORM) != form {
+                break;
+            }
+        }
+        play!(m, 0, 5000);
+        assert_ne!(ram_word!(m, FORM), form);
+        assert_eq!(ram_word!(m, 0) & 0xFF, bottom, "после формы {form}");
+    }
+    assert_eq!(ram_word!(m, 0), 0x80E1);
+    assert_eq!(cell!(m, 0, 0), 0x36);
+    assert_eq!(cell!(m, 1, 0), 0x25);
+    assert_eq!(cell!(m, 7, 1), 0x36);
+    Ok(())
+}
+
+#[test]
+#[snafu::report]
+fn blocks_reject_a_turn_at_the_wall_and_a_move_into_another_word() -> Result<(), VerilatorError> {
+    // Вертикальная палка стоит у правого края на строках 3–5.
+    // Повернуться мешает стенка, сдвинуться влево — занятая клетка на строке 4.
+    let mut image = soc::assemble(&format!("
+        LI R1, 7
+        LI R2, 3
+        LI R3, 2
+        JAL R15, try_place
+        LI R3, 1
+        JAL R15, try_place
+        LI R1, 6
+        LI R3, 2
+        JAL R15, try_place
+        HALT
+        {BLOCKS}")).unwrap();
+    image.ram.set(1, 0x40);
+    start_soc!(runtime, m, image.rom.to_hex(), image.ram.to_hex());
+    run_until_halt!(m, 1000);
+    assert_eq!(ram_word!(m, X), 7);
+    assert_eq!(ram_word!(m, FORM), 2);
+    assert_eq!(ram_word!(m, 5), 0x8000_0000);
+    assert_eq!(ram_word!(m, 6), 0x8080);
+    assert_eq!(ram_word!(m, 1), 0x40);
+    Ok(())
+}
+
+#[test]
+#[snafu::report]
+fn blocks_also_run_with_four_rows() -> Result<(), VerilatorError> {
+    let source = BLOCKS.replace("HEIGHT,     16", "HEIGHT,     4");
+    let image = soc::assemble(&source).unwrap();
+    start_soc!(runtime, m, image.rom.to_hex(), image.ram.to_hex());
+    play!(m, 0, 15_000);
+    assert_eq!(ram_word!(m, Y), 2);
+    assert_eq!(cell!(m, 3, 3), 0xF5);
+    assert_eq!(cell!(m, 3, 4), 0);
+    play!(m, 8, 30_000);
+    assert_eq!(ram_word!(m, 0), 0x0818);
+    assert_eq!(ram_word!(m, 1), 0);
+    Ok(())
+}
+
+#[test]
+#[snafu::report]
+fn blocks_clear_lines_across_words() -> Result<(), VerilatorError> {
+    // Вызываем подпрограмму самой прошивки. Полные строки есть с обеих сторон границы слов.
+    let mut image = soc::assemble(&format!("LI R10, 4\nJAL R15, clear_lines\nHALT\n{BLOCKS}")).unwrap();
+    for (i, word) in [0xFF03_0201, 0x0807_06FF, 0x0CFF_FF09, 0xFF0F_0E0D].into_iter().enumerate() {
+        image.ram.set(i as u32, word);
+    }
+    start_soc!(runtime, m, image.rom.to_hex(), image.ram.to_hex());
+    run_until_halt!(m, 5000);
+    for (i, word) in [0x0603_0201, 0x0C09_0807, 0x000F_0E0D, 0].into_iter().enumerate() {
+        assert_eq!(ram_word!(m, i as u16), word, "слово {i}");
+    }
+    Ok(())
+}
+
+#[test]
+#[snafu::report]
+fn blocks_stop_at_the_top_and_restart_on_up() -> Result<(), VerilatorError> {
+    let image = soc::assemble(BLOCKS).unwrap();
+    start_soc!(runtime, m, image.rom.to_hex(), image.ram.to_hex());
+    play!(m, 8, 1_800_000);
+    assert_eq!(ram_word!(m, GAME_OVER), 1);
+    assert_ne!(ram_word!(m, 0), 0);
+    assert_eq!(cell!(m, 3, 0), 0xE9);
+    play!(m, 4, 30_000);
+    assert_eq!(ram_word!(m, GAME_OVER), 0);
+    for index in 0..4 {
+        assert_eq!(ram_word!(m, index), 0);
+    }
+    assert_eq!(cell!(m, 3, 0), 0x25);
+    assert_ne!(ram_word!(m, 8), 0);
     Ok(())
 }

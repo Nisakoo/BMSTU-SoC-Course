@@ -217,6 +217,29 @@ fn the_snapshot_shows_ram_written_by_the_program() {
 }
 
 #[test]
+fn frame_contains_the_pixels_written_by_the_program() {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let sim = start("frame", "
+        .data
+        colors: .word 0xFFE01C03
+        .text
+        LOAD  R1, colors(R0)
+        STORE R1, 0x1000(R0)
+        STORE R1, 0x1020(R0)
+        STORE R1, 0x1FFF(R0)
+        HALT");
+    assert_eq!(sim.snapshot().frame, vec![0; 128 * 128]);
+    sim.run();
+    let state = wait_for(&sim, "запись кадра", |s| s.halted);
+    let mut expected = vec![0; 128 * 128];
+    for pos in [0, 128, 128 * 128 - 4] {
+        expected[pos..pos + 4].copy_from_slice(&[0x03, 0x1C, 0xE0, 0xFF]);
+    }
+    assert_eq!(state.frame, expected);
+    assert_eq!(state.ticks, 13, "чтение дисплея не тактирует процессор");
+}
+
+#[test]
 fn gate_outputs_are_in_the_snapshot() {
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     for (value, open, close) in [(1, true, false), (2, false, true), (3, false, false)] {
@@ -254,7 +277,7 @@ fn inputs_reach_the_processor() {
         (Inputs { limit: 0b01, ..Inputs::default() }, 0b00100),
         (Inputs { limit: 0b10, ..Inputs::default() }, 0b01000),
         (Inputs { ir_sensor: true, ..Inputs::default() }, 0b10000),
-        (Inputs { remote: 0b11, limit: 0b11, ir_sensor: true, btn_react: false }, 0b11111),
+        (Inputs { remote: 0b11, limit: 0b11, ir_sensor: true, ..Inputs::default() }, 0b11111),
         (Inputs::default(), 0),
     ];
     for (inputs, expected) in cases {

@@ -35,6 +35,7 @@ const BGEU: u8 = 0x34;
 const JAL: u8 = 0x35;
 const JR: u8 = 0x36;
 const HRT: u8 = 0x38; // HIGH_RES_TICK
+const CHK_LINE: u8 = 0x39;
 const FETCH: u8 = 0x3F;
 
 // ---------- слово микрокоманды (docs/ISA.md, «Слово микрокоманды») ----------
@@ -61,6 +62,7 @@ const ALU_NOT: u32 = bits(5, 10);
 const ALU_SHL: u32 = bits(6, 10);
 const ALU_SHR: u32 = bits(7, 10);
 const ALU_SAR: u32 = bits(8, 10);
+const ALU_CHK_LINE: u32 = bits(9, 10);
 const B_IMM: u32 = bits(1, 9);
 const REG_WE: u32 = bits(1, 8);
 const RS2_RD: u32 = bits(1, 7);
@@ -140,6 +142,7 @@ const ROWS: &[Row] = &[
     row("JAL", JAL, 0, WB_PC | REG_WE | JUMP_REL | COND_ALWAYS),
     row("JR", JR, 0, PC_WE | PC_REG | COND_ALWAYS | LAST),
     row("HIGH_RES_TICK", HRT, 0, WB_CAPT | REG_WE | FLAGS_NOCAP | FLAGS_WE | LAST),
+    row("CHK_LINE", CHK_LINE, 0, ALU_CHK_LINE | ALU_WRITE),
 ];
 
 fn listed(opcode: u8, step: u8) -> bool {
@@ -359,6 +362,7 @@ fn flags_are_written_only_by_alu_commands_and_high_res_tick() -> Result<(), Veri
             (SHRI, 0),
             (SARI, 0),
             (CMPI, 0),
+            (CHK_LINE, 0),
             (HRT, 0)
         ],
         "flags_we"
@@ -394,6 +398,7 @@ fn registers_are_written_only_where_expected() -> Result<(), VerilatorError> {
             (SARI, 0),
             (LOAD, 1),
             (JAL, 0),
+            (CHK_LINE, 0),
             (HRT, 0)
         ],
         "reg_we"

@@ -1,11 +1,11 @@
 // Окно отладки (src/ui.rs) на тестовой платформе GPUI: клики по элементам и состояние окна.
 // Пиксели не рисуются, проверяются размещение элементов, обработчики и данные.
 use gpui::{
-    Entity, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollWheelEvent, TestAppContext,
+    Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollWheelEvent, TestAppContext,
     TouchPhase, VisualTestContext, point, px,
 };
 use soc::sim::Sim;
-use soc::ui::{DEFAULT_SPEED, DebugWindow, SPEEDS, memory_row_text};
+use soc::ui::{DEFAULT_SPEED, DebugWindow, DisplayWindow, SPEEDS, memory_row_text, open_windows, rgb332};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -30,7 +30,7 @@ fn start_sim(source: &str) -> Sim {
 
 fn open<'a>(cx: &'a mut TestAppContext, source: &str) -> (Entity<DebugWindow>, &'a mut VisualTestContext) {
     let sim = start_sim(source);
-    cx.add_window_view(|_, cx| DebugWindow::new(sim, cx))
+    cx.add_window_view(|window, cx| DebugWindow::new(sim, window, cx))
 }
 
 fn center(cx: &mut VisualTestContext, name: &'static str) -> Point<Pixels> {
@@ -99,6 +99,72 @@ loop:   LOAD  R1, REMOTE(R0)
         OR    R1, R1, R3
         STORE R1, LED(R0)
         JUMP  loop";
+
+#[test]
+fn display_colors_use_all_three_channels() {
+    assert_eq!(rgb332(0), 0);
+    assert_eq!(rgb332(0xE0), 0xFF0000);
+    assert_eq!(rgb332(0x1C), 0x00FF00);
+    assert_eq!(rgb332(0x03), 0x0000FF);
+    assert_eq!(rgb332(0xFF), 0xFFFFFF);
+    assert_eq!(rgb332(0b011_101_01), 0x6DB655);
+}
+
+#[gpui::test]
+fn blocks_run_in_the_two_windows(cx: &mut TestAppContext) {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let sim = start_sim(include_str!("../asm/blocks.asm"));
+    cx.update(|cx| open_windows(sim, cx));
+    cx.run_until_parked();
+    let windows = cx.windows();
+    assert_eq!(windows.len(), 2);
+    let debug = windows.iter().find_map(|w| w.downcast::<DebugWindow>()).unwrap();
+    let display = windows.iter().find_map(|w| w.downcast::<DisplayWindow>()).unwrap();
+    let view = debug.entity(cx).unwrap();
+    let mut debug = VisualTestContext::from_window(debug.into(), cx);
+    let mut display = VisualTestContext::from_window(display.into(), cx);
+    assert_eq!(ticks(&mut debug, &view), 0);
+    click(&mut debug, "speed-2");
+    click(&mut debug, "run");
+    settle(&mut debug, &view, "первый кадр", |w| w.snapshot().ticks > 20_000);
+    display.simulate_event(KeyDownEvent { keystroke: Keystroke::parse("left").unwrap(), is_held: false });
+    settle(&mut display, &view, "фигура у левой стенки", |w| {
+        w.snapshot().frame.chunks_exact(128).any(|line| line[35] == 0xF5)
+    });
+    display.simulate_event(KeyUpEvent { keystroke: Keystroke::parse("left").unwrap() });
+    click(&mut debug, "run");
+    settle(&mut debug, &view, "пауза", |w| !w.snapshot().running);
+    assert!(!view.read_with(cx, |w, _| w.snapshot().halted));
+}
+
+#[gpui::test]
+fn arrows_in_both_windows_reach_the_same_display(cx: &mut TestAppContext) {
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut second = cx.clone();
+    let (view, debug) = open(cx, "
+        loop: LOAD  R1, -989(R0)
+              STORE R1, 0x1000(R0)
+              JUMP  loop");
+    click(debug, "speed-2");
+    click(debug, "run");
+    debug.simulate_event(KeyDownEvent { keystroke: Keystroke::parse("left").unwrap(), is_held: false });
+    settle(debug, &view, "влево", |w| w.snapshot().frame[0] == 1);
+    debug.simulate_event(KeyUpEvent { keystroke: Keystroke::parse("left").unwrap() });
+    settle(debug, &view, "отпускание", |w| w.snapshot().frame[0] == 0);
+
+    let (_, display) = second.add_window_view(|window, cx| DisplayWindow::new(view.clone(), window, cx));
+    display.update(|window, _| window.activate_window());
+    display.run_until_parked();
+    assert!(display.debug_bounds("display").is_some());
+    for key in ["right", "up", "down"] {
+        display.simulate_event(KeyDownEvent { keystroke: Keystroke::parse(key).unwrap(), is_held: false });
+    }
+    settle(display, &view, "три стрелки", |w| w.snapshot().frame[0] == 0b1110);
+    display.simulate_event(KeyUpEvent { keystroke: Keystroke::parse("up").unwrap() });
+    settle(display, &view, "две стрелки", |w| w.snapshot().frame[0] == 0b1010);
+    display.deactivate_window();
+    settle(display, &view, "потеря фокуса", |w| w.snapshot().frame[0] == 0);
+}
 
 #[gpui::test]
 fn layout_sensors_on_the_left_memory_on_the_right(cx: &mut TestAppContext) {
